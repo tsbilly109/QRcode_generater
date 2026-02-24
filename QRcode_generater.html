@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QR Batch Maker - 一括作成ツール</title>
+    <!-- Tailwind CSS (デザイン用) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- フォント -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+</head>
+
+<body class="bg-slate-50 text-slate-800">
+    <div id="root"></div>
+
+    <!-- アプリケーションのロジック -->
+    <script type="module">
+        // React と必要なライブラリをCDNから直接インポート
+        import React, { useState, useRef, useEffect, useCallback } from 'https://esm.sh/react@18.2.0';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
+        // Plus アイコンを追加
+        import { Upload, Download, Type, Grid, List, Settings, Trash2, FileText, AlertCircle, Check, RefreshCw, Plus } from 'https://esm.sh/lucide-react@0.263.1';
+        import Papa from 'https://esm.sh/papaparse@5.4.1';
+        import QRCode from 'https://esm.sh/qrcode@1.5.3';
+        import saveAs from 'https://esm.sh/file-saver@2.0.5';
+
+        // 個別のQRコードカードコンポーネント
+        const QRCodeItem = ({ id, url, text, config, onCanvasReady }) => {
+            const canvasRef = useRef(null);
+            const [error, setError] = useState(null);
+
+            useEffect(() => {
+                if (!canvasRef.current || !url) return;
+
+                const generateQR = async () => {
+                    try {
+                        const canvas = canvasRef.current;
+                        const ctx = canvas.getContext('2d');
+
+                        // フォントの読み込み完了を待つ
+                        await document.fonts.ready;
+
+                        // 1. QRコードを描画
+                        await QRCode.toCanvas(canvas, url, {
+                            width: config.size,
+                            margin: 2,
+                            color: {
+                                dark: config.qrColor,
+                                light: config.bgColor
+                            },
+                            errorCorrectionLevel: 'H'
+                        });
+
+                        // 2. 文字描画
+                        if (text) {
+                            const fontSize = config.fontSize;
+                            ctx.font = `bold ${fontSize}px sans-serif`;
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+
+                            const centerX = canvas.width / 2;
+                            const centerY = canvas.height / 2;
+                            const textWidth = ctx.measureText(text).width;
+
+                            ctx.fillStyle = config.bgColor;
+
+                            const padding = 4;
+                            const bgW = textWidth + (padding * 2);
+                            const bgH = fontSize + (padding * 2);
+
+                            ctx.beginPath();
+                            if (ctx.roundRect) {
+                                ctx.roundRect(centerX - bgW / 2, centerY - bgH / 2, bgW, bgH, 4);
+                            } else {
+                                ctx.rect(centerX - bgW / 2, centerY - bgH / 2, bgW, bgH);
+                            }
+                            ctx.fill();
+
+                            ctx.fillStyle = config.textColor;
+                            ctx.fillText(text, centerX, centerY);
+                        }
+
+                        onCanvasReady(id, canvas);
+                        setError(null);
+
+                    } catch (err) {
+                        console.error(err);
+                        setError('QR生成エラー');
+                    }
+                };
+
+                generateQR();
+            }, [url, text, config, id, onCanvasReady]);
+
+            return React.createElement('div', { className: "bg-white p-4 rounded-lg shadow-sm border border-slate-200 flex flex-col items-center gap-3 transition-all hover:shadow-md" },
+                React.createElement('div', { className: "relative group" },
+                    React.createElement('canvas', { ref: canvasRef, className: "max-w-full h-auto border border-slate-100 rounded" }),
+                    error && React.createElement('div', { className: "absolute inset-0 flex items-center justify-center bg-slate-100 text-red-500 text-xs font-bold" }, error)
+                ),
+                React.createElement('div', { className: "w-full text-center" },
+                    React.createElement('p', { className: "text-sm font-bold text-slate-700 truncate mb-1", title: text || 'テキストなし' }, text || '(テキストなし)'),
+                    React.createElement('p', { className: "text-xs text-slate-400 truncate font-mono", title: url }, url)
+                )
+            );
+        };
+
+        // メインアプリケーション
+        const App = () => {
+            const [items, setItems] = useState([]);
+            const canvasRefs = useRef({});
+            const [downloading, setDownloading] = useState(false);
+            const [csvEncoding, setCsvEncoding] = useState("UTF-8");
+
+            // 手動入力用のステート
+            const [manualUrl, setManualUrl] = useState('');
+            const [manualText, setManualText] = useState('');
+
+            // 設定
+            const [config, setConfig] = useState({
+                size: 200,
+                fontSize: 24,
+                qrColor: '#000000',
+                bgColor: '#ffffff',
+                textColor: '#ef4444',
+            });
+
+            const handleCanvasReady = useCallback((id, canvas) => {
+                if (canvas) {
+                    canvasRefs.current[id] = canvas;
+                }
+            }, []);
+
+            // 手動追加処理
+            const handleAddManual = () => {
+                if (!manualUrl) {
+                    alert('URLを入力してください');
+                    return;
+                }
+                const newItem = {
+                    id: `qr-${Date.now()}-manual`,
+                    url: manualUrl.trim(),
+                    text: manualText.trim()
+                };
+                setItems(prev => [...prev, newItem]);
+                setManualUrl('');
+                setManualText('');
+            };
+
+            const handleFileUpload = (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                Papa.parse(file, {
+                    encoding: csvEncoding,
+                    complete: (results) => {
+                        const parsedItems = results.data
+                            .filter(row => row.length >= 1 && row[0])
+                            .map((row, index) => ({
+                                id: `qr-${Date.now()}-${index}`,
+                                url: row[0].trim(),
+                                text: row[1] ? row[1].trim() : ''
+                            }));
+
+                        if (parsedItems.length === 0) {
+                            alert('有効なデータが見つかりませんでした。');
+                            return;
+                        }
+
+                        // CSVの場合は既存リストに追加する形に変更（canvasRefsはリセットしない）
+                        setItems(prev => [...prev, ...parsedItems]);
+                        // ファイル選択をリセット（同じファイルを再度選択できるように）
+                        event.target.value = '';
+                    },
+                    header: false,
+                    skipEmptyLines: true
+                });
+            };
+
+            const sanitizeFileName = (str) => {
+                if (!str) return '';
+                let safeStr = str;
+                safeStr = safeStr.replace(/[\x00-\x1f\x7f]/g, '');
+                safeStr = safeStr.replace(/[\\/:*?"<>|]/g, '_');
+                safeStr = safeStr.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+                return safeStr.substring(0, 50);
+            };
+
+            // 解決策B修正版：ディレクトリ選択を試し、エラーなら従来方式へフォールバック
+            const handleDownloadAll = async () => {
+                setDownloading(true);
+
+                // 従来方式（1枚ずつ保存）のロジック
+                const downloadLegacy = async () => {
+                    const confirmed = confirm(
+                        `${items.length}枚の画像を順番にダウンロードします。\n\n` +
+                        `現在お使いの環境では「フォルダ指定保存」が制限されているため、\n` +
+                        `ブラウザ標準のダウンロード機能を使用します。\n\n` +
+                        `・「複数ファイルのダウンロード」の許可を求められた場合は「許可」してください。\n` +
+                        `開始しますか？`
+                    );
+
+                    if (!confirmed) {
+                        setDownloading(false);
+                        return;
+                    }
+
+                    try {
+                        for (let i = 0; i < items.length; i++) {
+                            const item = items[i];
+                            const canvas = canvasRefs.current[item.id];
+
+                            if (!canvas) continue;
+
+                            let fileName;
+                            const safeText = item.text ? sanitizeFileName(item.text) : '';
+                            if (safeText) {
+                                fileName = `${safeText}_${String(i + 1).padStart(3, '0')}.png`;
+                            } else {
+                                fileName = `qrcode_${String(i + 1).padStart(3, '0')}.png`;
+                            }
+
+                            await new Promise((resolve) => {
+                                canvas.toBlob((blob) => {
+                                    if (blob) {
+                                        saveAs(blob, fileName);
+                                    }
+                                    setTimeout(resolve, 500);
+                                }, 'image/png');
+                            });
+                        }
+                    } catch (err) {
+                        console.error(err);
+                        alert("保存中にエラーが発生しました。");
+                    } finally {
+                        setDownloading(false);
+                    }
+                };
+
+                // File System Access API を試みる
+                if ('showDirectoryPicker' in window) {
+                    try {
+                        const dirHandle = await window.showDirectoryPicker({
+                            mode: 'readwrite'
+                        });
+
+                        for (let i = 0; i < items.length; i++) {
+                            const item = items[i];
+                            const canvas = canvasRefs.current[item.id];
+                            if (!canvas) continue;
+
+                            let fileName;
+                            const safeText = item.text ? sanitizeFileName(item.text) : '';
+                            if (safeText) {
+                                fileName = `${safeText}_${String(i + 1).padStart(3, '0')}.png`;
+                            } else {
+                                fileName = `qrcode_${String(i + 1).padStart(3, '0')}.png`;
+                            }
+
+                            const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                            if (!blob) continue;
+
+                            const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+                            const writable = await fileHandle.createWritable();
+                            await writable.write(blob);
+                            await writable.close();
+                        }
+
+                        alert("保存が完了しました。");
+                        setDownloading(false);
+
+                    } catch (err) {
+                        if (err.name === 'AbortError') {
+                            console.log('キャンセルされました');
+                            setDownloading(false);
+                        } else {
+                            // SecurityErrorなどの場合は従来方式にフォールバック
+                            console.warn("FileSystem Access API failed, falling back to legacy download:", err);
+                            await downloadLegacy();
+                        }
+                    }
+                } else {
+                    // 非対応ブラウザ
+                    await downloadLegacy();
+                }
+            };
+
+            const downloadSampleCSV = () => {
+                const csvContent = "https://google.com,Google\nhttps://yahoo.co.jp,Yahoo\nhttps://www.wikipedia.org,Wiki";
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                saveAs(blob, "sample_list.csv");
+            };
+
+            // リストクリア処理（canvasRefsもリセット）
+            const handleClearItems = () => {
+                setItems([]);
+                canvasRefs.current = {};
+            };
+
+            return React.createElement('div', { className: "min-h-screen bg-slate-50 text-slate-800 font-sans" },
+                // ヘッダー
+                React.createElement('header', { className: "bg-white border-b border-slate-200 sticky top-0 z-10" },
+                    React.createElement('div', { className: "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between" },
+                        React.createElement('div', { className: "flex items-center gap-2" },
+                            React.createElement('div', { className: "bg-blue-600 p-2 rounded text-white" },
+                                React.createElement(RefreshCw, { size: 20 })
+                            ),
+                            React.createElement('h1', { className: "text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-600 to-indigo-600" }, "QR Batch Maker")
+                        ),
+                        React.createElement('div', { className: "flex gap-2" },
+                            React.createElement('button', {
+                                onClick: downloadSampleCSV,
+                                className: "text-xs flex items-center gap-1 text-slate-500 hover:text-blue-600 px-3 py-1 border border-slate-200 rounded hover:border-blue-300 transition-colors"
+                            }, React.createElement(FileText, { size: 14 }), "サンプルCSV")
+                        )
+                    )
+                ),
+
+                // メインコンテンツ
+                React.createElement('main', { className: "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8" },
+                    React.createElement('div', { className: "grid grid-cols-1 lg:grid-cols-12 gap-8" },
+
+                        // 左カラム
+                        React.createElement('div', { className: "lg:col-span-4 space-y-6" },
+
+                            // 1. データを追加 (手動 & CSV)
+                            React.createElement('div', { className: "bg-white p-6 rounded-xl shadow-sm border border-slate-200" },
+                                React.createElement('h2', { className: "text-lg font-bold mb-4 flex items-center gap-2" },
+                                    React.createElement('span', { className: "flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs" }, "1"),
+                                    "データを追加"
+                                ),
+
+                                // 手動入力エリア
+                                React.createElement('div', { className: "space-y-3 mb-6" },
+                                    React.createElement('input', {
+                                        type: "text",
+                                        value: manualUrl,
+                                        onChange: (e) => setManualUrl(e.target.value),
+                                        placeholder: "URL (必須) https://...",
+                                        className: "w-full p-2 border border-slate-300 rounded text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                                    }),
+                                    React.createElement('div', { className: "flex gap-2" },
+                                        React.createElement('input', {
+                                            type: "text",
+                                            value: manualText,
+                                            onChange: (e) => setManualText(e.target.value),
+                                            placeholder: "重ねる文字 (任意)",
+                                            className: "flex-grow p-2 border border-slate-300 rounded text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                                        }),
+                                        React.createElement('button', {
+                                            onClick: handleAddManual,
+                                            className: "bg-blue-600 text-white p-2 rounded hover:bg-blue-700 transition-colors flex items-center justify-center w-12 flex-shrink-0"
+                                        }, React.createElement(Plus, { size: 20 }))
+                                    )
+                                ),
+
+                                // 区切り線
+                                React.createElement('div', { className: "relative flex py-2 items-center mb-4" },
+                                    React.createElement('div', { className: "flex-grow border-t border-slate-200" }),
+                                    React.createElement('span', { className: "flex-shrink-0 mx-4 text-slate-400 text-xs" }, "または CSV一括"),
+                                    React.createElement('div', { className: "flex-grow border-t border-slate-200" })
+                                ),
+
+                                // CSVアップロードエリア
+                                React.createElement('div', { className: "mb-4" },
+                                    React.createElement('p', { className: "text-xs font-semibold text-slate-500 mb-2" }, "CSVの文字コード:"),
+                                    React.createElement('div', { className: "flex gap-4" },
+                                        React.createElement('label', { className: "flex items-center gap-2 cursor-pointer" },
+                                            React.createElement('input', {
+                                                type: "radio",
+                                                name: "encoding",
+                                                value: "UTF-8",
+                                                checked: csvEncoding === "UTF-8",
+                                                onChange: (e) => setCsvEncoding(e.target.value),
+                                                className: "accent-blue-600"
+                                            }),
+                                            React.createElement('span', { className: "text-sm" }, "UTF-8")
+                                        ),
+                                        React.createElement('label', { className: "flex items-center gap-2 cursor-pointer" },
+                                            React.createElement('input', {
+                                                type: "radio",
+                                                name: "encoding",
+                                                value: "Shift-JIS",
+                                                checked: csvEncoding === "Shift-JIS",
+                                                onChange: (e) => setCsvEncoding(e.target.value),
+                                                className: "accent-blue-600"
+                                            }),
+                                            React.createElement('span', { className: "text-sm" }, "Shift-JIS")
+                                        )
+                                    )
+                                ),
+                                React.createElement('div', { className: "border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-blue-500 hover:bg-blue-50 transition-colors relative cursor-pointer group" },
+                                    React.createElement('input', {
+                                        type: "file",
+                                        accept: ".csv",
+                                        onChange: handleFileUpload,
+                                        className: "absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                    }),
+                                    React.createElement(Upload, { className: "mx-auto h-8 w-8 text-slate-400 group-hover:text-blue-500 mb-2" }),
+                                    React.createElement('p', { className: "text-sm font-medium text-slate-700" }, "CSVを選択"),
+                                    React.createElement('p', { className: "text-xs text-slate-500 mt-1" }, "フォーマット: [URL], [文字]")
+                                )
+                            ),
+
+                            // 2. デザイン設定
+                            React.createElement('div', { className: "bg-white p-6 rounded-xl shadow-sm border border-slate-200" },
+                                React.createElement('h2', { className: "text-lg font-bold mb-4 flex items-center gap-2" },
+                                    React.createElement('span', { className: "flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs" }, "2"),
+                                    "デザイン設定"
+                                ),
+                                React.createElement('div', { className: "space-y-4" },
+                                    React.createElement('div', null,
+                                        React.createElement('label', { className: "text-xs font-semibold text-slate-500 uppercase mb-1 block" }, "文字色"),
+                                        React.createElement('div', { className: "flex items-center gap-3" },
+                                            React.createElement('input', {
+                                                type: "color",
+                                                value: config.textColor,
+                                                onChange: (e) => setConfig({ ...config, textColor: e.target.value }),
+                                                className: "h-8 w-14 p-0 border-0 rounded cursor-pointer"
+                                            }),
+                                            React.createElement('span', { className: "text-sm font-mono text-slate-600" }, config.textColor)
+                                        )
+                                    ),
+                                    React.createElement('div', null,
+                                        React.createElement('label', { className: "text-xs font-semibold text-slate-500 uppercase mb-1 block" }, `文字サイズ (${config.fontSize}px)`),
+                                        React.createElement('input', {
+                                            type: "range", min: "12", max: "48", value: config.fontSize,
+                                            onChange: (e) => setConfig({ ...config, fontSize: Number(e.target.value) }),
+                                            className: "w-full accent-blue-600"
+                                        })
+                                    ),
+                                    React.createElement('div', null,
+                                        React.createElement('label', { className: "text-xs font-semibold text-slate-500 uppercase mb-1 block" }, `QRコードサイズ (${config.size}px)`),
+                                        React.createElement('input', {
+                                            type: "range", min: "100", max: "400", step: "10", value: config.size,
+                                            onChange: (e) => setConfig({ ...config, size: Number(e.target.value) }),
+                                            className: "w-full accent-blue-600"
+                                        })
+                                    ),
+                                    React.createElement('div', { className: "pt-4 border-t border-slate-100" },
+                                        React.createElement('div', { className: "bg-blue-50 text-blue-800 text-xs p-3 rounded leading-relaxed" },
+                                            React.createElement(AlertCircle, { size: 14, className: "inline mr-1 -mt-0.5" }),
+                                            React.createElement('strong', null, "ヒント: "), "文字を大きくしすぎるとQRコードが読み取れなくなる可能性があります。スキャンして確認してください。"
+                                        )
+                                    )
+                                )
+                            ),
+
+                            // 3. 出力アクション
+                            items.length > 0 && React.createElement('div', { className: "bg-white p-6 rounded-xl shadow-sm border border-slate-200 sticky top-20" },
+                                React.createElement('h2', { className: "text-lg font-bold mb-4 flex items-center gap-2" },
+                                    React.createElement('span', { className: "flex items-center justify-center w-6 h-6 rounded-full bg-blue-100 text-blue-600 text-xs" }, "3"),
+                                    "出力"
+                                ),
+                                React.createElement('div', { className: "space-y-3" },
+                                    React.createElement('div', { className: "bg-amber-50 text-amber-800 text-xs p-3 rounded leading-relaxed border border-amber-200" },
+                                        React.createElement(AlertCircle, { size: 14, className: "inline mr-1 -mt-0.5" }),
+                                        React.createElement('strong', null, "保存時の注意: "),
+                                        "デスクトップ等のシステムフォルダは選択できません。事前に保存用のフォルダを作成し、そのフォルダを選択してください。"
+                                    ),
+                                    React.createElement('button', {
+                                        onClick: handleDownloadAll,
+                                        disabled: downloading,
+                                        className: "w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white py-3 px-4 rounded-lg font-medium transition-all shadow-sm active:scale-95 disabled:opacity-50"
+                                    },
+                                        downloading ? "保存中..." : React.createElement(React.Fragment, null, React.createElement(Download, { size: 18 }), " 保存先を指定して保存")
+                                    ),
+                                    React.createElement('div', { className: "text-center text-xs text-slate-500" }, `計 ${items.length} 件のQRコード`),
+                                    React.createElement('button', {
+                                        onClick: handleClearItems,
+                                        className: "w-full flex items-center justify-center gap-2 text-red-500 hover:bg-red-50 py-2 px-4 rounded-lg text-sm transition-colors"
+                                    }, React.createElement(Trash2, { size: 14 }), "リストをクリア")
+                                )
+                            )
+                        ),
+
+                        // 右カラム (プレビュー)
+                        React.createElement('div', { className: "lg:col-span-8" },
+                            items.length === 0 ? (
+                                React.createElement('div', { className: "h-full min-h-[400px] flex flex-col items-center justify-center bg-white rounded-xl border-2 border-dashed border-slate-200 text-slate-400" },
+                                    React.createElement(Grid, { size: 48, className: "mb-4 opacity-20" }),
+                                    React.createElement('p', { className: "text-lg font-medium" }, "ここにQRコードが生成されます"),
+                                    React.createElement('p', { className: "text-sm mt-2" }, "左のパネルからCSV、または手動でデータを追加してください")
+                                )
+                            ) : (
+                                React.createElement('div', { className: "bg-white p-6 rounded-xl shadow-sm border border-slate-200" },
+                                    React.createElement('div', { className: "flex items-center justify-between mb-6" },
+                                        React.createElement('h3', { className: "font-bold text-slate-800 flex items-center gap-2" },
+                                            React.createElement(List, { size: 20, className: "text-slate-400" }),
+                                            "生成プレビュー"
+                                        )
+                                    ),
+                                    React.createElement('div', { className: "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4" },
+                                        items.map((item) => (
+                                            React.createElement(QRCodeItem, {
+                                                key: item.id,
+                                                ...item,
+                                                config: config,
+                                                onCanvasReady: handleCanvasReady
+                                            })
+                                        ))
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(React.createElement(App));
+    </script>
+</body>
+
+</html>
